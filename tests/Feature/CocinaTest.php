@@ -164,15 +164,59 @@ class CocinaTest extends TestCase
                 'estado' => 'listo',
             ])->assertStatus(200);
 
-        // Intentar entregar mesa mientras queda al menos un platillo pendiente
-        $resEntrega = $this->actingAs($userCocina, 'sanctum')
-            ->postJson("/api/mesas/{$mesaId}/entregar");
+        // Intentar notificar mesa completa mientras queda al menos un platillo pendiente
+        $resNotificar = $this->actingAs($userCocina, 'sanctum')
+            ->postJson("/api/mesas/{$mesaId}/notificar");
 
-        $resEntrega->assertStatus(422)
-            ->assertJsonPath('mensaje', 'No se puede entregar la mesa mientras haya platillos pendientes o en preparación.');
+        $resNotificar->assertStatus(422)
+            ->assertJsonPath('mensaje', 'No se puede notificar la mesa completa mientras haya platillos pendientes o en preparación.');
     }
 
-    public function test_entregar_mesa_con_4_comensales_notifica_al_mesero_sin_duplicados(): void
+    public function test_notificar_platillo_individual_listo_envia_aviso_y_evita_duplicados(): void
+    {
+        $userCocina = User::where('email', 'cocina@restaurante.com')->first();
+        $mesero = User::where('email', 'mesero@restaurante.com')->first();
+        $mesa = Mesa::create(['numero' => 98, 'estado' => 'ocupada']);
+        $platillo = Platillo::where('disponible', true)->first();
+
+        $orden = Orden::create([
+            'mesa_id' => $mesa->id,
+            'user_id' => $mesero->id,
+            'estado' => 'preparando',
+            'total' => $platillo->precio,
+        ]);
+
+        $detalle = OrdenDetalle::create([
+            'orden_id' => $orden->id,
+            'platillo_id' => $platillo->id,
+            'cantidad' => 1,
+            'precio' => $platillo->precio,
+            'estado' => 'listo',
+        ]);
+
+        $res1 = $this->actingAs($userCocina, 'sanctum')
+            ->postJson("/api/orden-detalles/{$detalle->id}/notificar");
+
+        $res1->assertStatus(200)
+            ->assertJsonPath('notificacion_enviada', true)
+            ->assertJsonPath('ya_notificado', false);
+
+        // Reintento sobre el mismo platillo listo no duplica aviso
+        $res2 = $this->actingAs($userCocina, 'sanctum')
+            ->postJson("/api/orden-detalles/{$detalle->id}/notificar");
+
+        $res2->assertStatus(200)
+            ->assertJsonPath('notificacion_enviada', false)
+            ->assertJsonPath('ya_notificado', true);
+
+        $this->assertEquals(1, $mesero->unreadNotifications()->count());
+        $notifData = $mesero->unreadNotifications()->first()->data;
+        $this->assertEquals($mesa->id, $notifData['mesa_id']);
+        $this->assertEquals($orden->id, $notifData['orden_id']);
+        $this->assertEquals($platillo->id, $notifData['platillo_id']);
+    }
+
+    public function test_notificar_mesa_con_4_comensales_y_mesero_confirma_entrega_sin_duplicados(): void
     {
         $userCocina = User::where('email', 'cocina@restaurante.com')->first();
         $mesero = User::where('email', 'mesero@restaurante.com')->first();
@@ -210,35 +254,35 @@ class CocinaTest extends TestCase
                 ->assertStatus(200);
         }
 
-        // Entregar mesa
-        $resEntrega = $this->actingAs($userCocina, 'sanctum')
-            ->postJson("/api/mesas/{$mesa->id}/entregar");
+        // Cocina notifica al mesero (sin marcar como entregado)
+        $resNotificar = $this->actingAs($userCocina, 'sanctum')
+            ->postJson("/api/mesas/{$mesa->id}/notificar");
 
-        $resEntrega->assertStatus(200)
+        $resNotificar->assertStatus(200)
             ->assertJsonPath('notificacion_enviada', true)
             ->assertJsonPath('notificados', 1);
 
-        // Verificar que la orden y sus 4 platillos quedaron como entregados
+        // La orden y sus platillos permanecen en 'listo' hasta que el mesero confirme la entrega
         $this->assertDatabaseHas('ordenes', [
             'id' => $orden->id,
-            'estado' => 'entregado',
+            'estado' => 'listo',
         ]);
-        foreach ($detalles as $detalle) {
-            $this->assertDatabaseHas('orden_detalles', [
-                'id' => $detalle->id,
-                'estado' => 'entregado',
-            ]);
-        }
 
-        // Reintentar entregar la misma mesa no genera notificación duplicada
+        // Reintentar notificar la misma mesa no genera notificación duplicada
         $resReintento = $this->actingAs($userCocina, 'sanctum')
-            ->postJson("/api/mesas/{$mesa->id}/entregar");
+            ->postJson("/api/mesas/{$mesa->id}/notificar");
 
         $resReintento->assertStatus(200)
             ->assertJsonPath('notificacion_enviada', false)
-            ->assertJsonPath('notificados', 0);
+            ->assertJsonPath('ya_notificado', true);
+
+        // Cocina no debe confirmar entrega directamente
+        $this->actingAs($userCocina, 'sanctum')
+            ->postJson("/api/mesas/{$mesa->id}/entregar")
+            ->assertStatus(403);
 
         // El mesero consulta sus notificaciones y ve exactamente 1 sin duplicados
+        $this->app['auth']->forgetGuards();
         $resNotif = $this->actingAs($mesero, 'sanctum')
             ->getJson('/api/notificaciones');
 
@@ -255,5 +299,21 @@ class CocinaTest extends TestCase
             ->patchJson("/api/notificaciones/{$notifId}/leer")
             ->assertStatus(200)
             ->assertJsonPath('unread_count', 0);
+
+        // El mesero confirma la entrega al comensal
+        $this->actingAs($mesero, 'sanctum')
+            ->postJson("/api/mesas/{$mesa->id}/entregar")
+            ->assertStatus(200);
+
+        $this->assertDatabaseHas('ordenes', [
+            'id' => $orden->id,
+            'estado' => 'entregado',
+        ]);
+        foreach ($detalles as $detalle) {
+            $this->assertDatabaseHas('orden_detalles', [
+                'id' => $detalle->id,
+                'estado' => 'entregado',
+            ]);
+        }
     }
 }

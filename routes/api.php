@@ -75,8 +75,14 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('/orden-detalles/{ordenDetalle}/estado', [OrdenController::class, 'updateDetalleEstado'])
         ->middleware('role:Administrador,Cocina');
 
-    Route::post('/mesas/{mesa}/entregar', [OrdenController::class, 'entregarMesa'])
+    Route::post('/orden-detalles/{ordenDetalle}/notificar', [OrdenController::class, 'notificarDetalleListo'])
         ->middleware('role:Administrador,Cocina');
+
+    Route::post('/mesas/{mesa}/notificar', [OrdenController::class, 'notificarMesaLista'])
+        ->middleware('role:Administrador,Cocina');
+
+    Route::post('/mesas/{mesa}/entregar', [OrdenController::class, 'entregarMesa'])
+        ->middleware('role:Administrador,Mesero');
 
     // NOTIFICACIONES Y DISPOSITIVOS FCM
     Route::get('/notificaciones', [NotificacionController::class, 'index']);

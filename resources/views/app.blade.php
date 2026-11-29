@@ -859,24 +859,24 @@
         </main>
     </div>
 
-    <!-- Modal Confirmar Entrega de Mesa -->
+    <!-- Modal Confirmar Aviso al Mesero -->
     <div id="modal-confirmar-entrega" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden">
             <div class="p-5 border-b border-slate-100 flex items-center justify-between bg-emerald-50/70">
                 <h3 class="font-extrabold text-[#2E3C43] text-sm flex items-center gap-2">
-                    <span>🍽️</span> Confirmar Entrega de Mesa
+                    <span>🔔</span> Notificar al Mesero
                 </h3>
                 <button onclick="closeConfirmarEntrega()" class="text-slate-400 hover:text-slate-600 rounded-lg p-1.5 text-lg leading-none">&times;</button>
             </div>
             <div class="p-5 space-y-4 text-xs">
                 <p id="modal-entrega-mensaje" class="text-slate-700 leading-relaxed font-medium"></p>
                 <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-[11px] font-semibold">
-                    Se enviará una notificación al mesero responsable indicando que todos los platillos de la mesa están listos para llevarse a los comensales.
+                    Se enviará una notificación al mesero asignado indicando que los platillos de la mesa están listos. El mesero confirmará la entrega al llevarlos.
                 </div>
                 <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
                     <button type="button" onclick="closeConfirmarEntrega()" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl font-semibold text-slate-700">Cancelar</button>
                     <button type="button" id="btn-confirmar-entrega-submit" onclick="confirmarEntregarMesa()" class="btn-action px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow">
-                        Confirmar Entrega
+                        Notificar al mesero
                     </button>
                 </div>
             </div>
@@ -1240,26 +1240,55 @@
                     showNotification(data.mensaje || 'Error al actualizar platillo', 'error');
                     return;
                 }
-                showNotification(
-                    nuevoEstado === 'preparando' ? 'Platillo marcado en preparación' : 'Platillo marcado como listo',
-                    'success'
-                );
+                const etiquetas = {
+                    pendiente: 'Platillo marcado como pendiente',
+                    preparando: 'Platillo marcado en preparación',
+                    listo: 'Platillo marcado como listo'
+                };
+                showNotification(etiquetas[nuevoEstado] || 'Estado actualizado', 'success');
                 await fetchOrdenes();
             } catch (err) {
                 showNotification('Error de conexión con el servidor', 'error');
             }
         }
 
+        async function notificarDetalleListo(detalleId) {
+            try {
+                const res = await fetch(`/api/orden-detalles/${detalleId}/notificar`, {
+                    method: 'POST',
+                    headers: apiHeaders(),
+                });
+
+                const data = await res.json();
+                if (!res.ok) {
+                    showNotification(data.mensaje || 'No se pudo enviar la notificación al mesero', 'error');
+                    return;
+                }
+
+                if (data.ya_notificado) {
+                    showNotification(data.mensaje || 'El mesero ya fue notificado por este platillo.', 'warning');
+                } else if (data.fcm_errores > 0 && data.fcm_enviados === 0) {
+                    showNotification(`${data.mensaje} (Aviso interno guardado; error al enviar push FCM)`, 'warning');
+                } else {
+                    showNotification(data.mensaje || 'Aviso enviado al mesero', 'success');
+                }
+
+                await fetchOrdenes();
+            } catch (err) {
+                showNotification('Error de conexión al notificar al mesero', 'error');
+            }
+        }
+
         function openConfirmarEntrega(mesaId) {
             const group = allMesaGroups.find(g => g.mesa_id === mesaId);
             if (!group || !group.puedeEntregar) {
-                showNotification('No puedes entregar la mesa mientras queden platillos pendientes o en preparación.', 'warning');
+                showNotification('No puedes notificar la mesa completa mientras queden platillos pendientes o en preparación.', 'warning');
                 return;
             }
             pendingDeliveryMesa = group;
             const meserosTxt = group.meseros.length ? group.meseros.map(m => m.name).join(', ') : 'Mesero asignado';
             document.getElementById('modal-entrega-mensaje').innerText =
-                `¿Confirmas la entrega de la Mesa ${group.mesa.numero}? (${group.total} platillo${group.total === 1 ? '' : 's'} listo${group.total === 1 ? '' : 's'} · Responsable: ${meserosTxt})`;
+                `¿Enviar aviso al mesero para la Mesa ${group.mesa.numero}? (${group.total} platillo${group.total === 1 ? '' : 's'} listo${group.total === 1 ? '' : 's'} · Responsable: ${meserosTxt})`;
             document.getElementById('modal-confirmar-entrega').classList.remove('hidden');
         }
 
@@ -1274,21 +1303,21 @@
             const btn = document.getElementById('btn-confirmar-entrega-submit');
             if (btn) {
                 btn.disabled = true;
-                btn.innerText = 'Enviando...';
+                btn.innerText = 'Notificando...';
             }
 
             try {
-                const res = await fetch(`/api/mesas/${pendingDeliveryMesa.mesa_id}/entregar`, {
+                const res = await fetch(`/api/mesas/${pendingDeliveryMesa.mesa_id}/notificar`, {
                     method: 'POST',
                     headers: apiHeaders(),
                 });
                 const data = await res.json();
                 if (!res.ok) {
-                    showNotification(data.mensaje || 'No se pudo entregar la mesa', 'error');
+                    showNotification(data.mensaje || 'No se pudo notificar al mesero', 'error');
                     return;
                 }
                 closeConfirmarEntrega();
-                showNotification(data.mensaje || 'Mesa entregada y mesero notificado', 'success');
+                showNotification(data.mensaje || 'Mesero notificado correctamente', data.ya_notificado ? 'warning' : 'success');
                 await fetchOrdenes();
             } catch (err) {
                 showNotification('Error de conexión con el servidor', 'error');
@@ -1296,7 +1325,7 @@
                 isDeliveringMesa = false;
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerText = 'Confirmar Entrega';
+                    btn.innerText = 'Notificar al mesero';
                 }
             }
         }
@@ -1403,7 +1432,21 @@
                     if (d.estado === 'pendiente') {
                         itemAction = `<button onclick="updateDetalleEstado(${d.id}, 'preparando')" class="btn-action px-2.5 py-1.5 bg-[#EBD140] hover:bg-[#dfc635] text-[#2E3C43] font-extrabold rounded-lg text-[11px] shadow-sm whitespace-nowrap">🍳 En preparación</button>`;
                     } else if (d.estado === 'preparando') {
-                        itemAction = `<button onclick="updateDetalleEstado(${d.id}, 'listo')" class="btn-action px-2.5 py-1.5 bg-[#2879A8] hover:bg-[#20638a] text-white font-bold rounded-lg text-[11px] shadow-sm whitespace-nowrap">✓ Listo</button>`;
+                        itemAction = `
+                            <div class="flex items-center gap-1.5">
+                                <button onclick="updateDetalleEstado(${d.id}, 'pendiente')" title="Regresar a pendiente" class="btn-action px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-lg text-[11px] whitespace-nowrap">↺</button>
+                                <button onclick="updateDetalleEstado(${d.id}, 'listo')" class="btn-action px-2.5 py-1.5 bg-[#2879A8] hover:bg-[#20638a] text-white font-bold rounded-lg text-[11px] shadow-sm whitespace-nowrap">✓ Listo</button>
+                            </div>`;
+                    } else if (d.estado === 'listo') {
+                        if (d.notificado_listo_at) {
+                            itemAction = `<span class="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-[11px] font-bold whitespace-nowrap">✅ Mesero notificado</span>`;
+                        } else {
+                            itemAction = `
+                                <div class="flex items-center gap-1.5">
+                                    <button onclick="updateDetalleEstado(${d.id}, 'preparando')" title="Regresar a en preparación" class="btn-action px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-lg text-[11px] whitespace-nowrap">↺</button>
+                                    <button onclick="notificarDetalleListo(${d.id})" class="btn-action px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-[11px] shadow-sm whitespace-nowrap">🔔 Notificar al mesero</button>
+                                </div>`;
+                        }
                     }
 
                     return `
@@ -1437,17 +1480,23 @@
 
                 let footerHtml = '';
                 if (group.estadoMesa === 'entregado') {
-                    footerHtml = `<div class="w-full py-3 px-4 bg-slate-100 text-slate-700 text-xs font-bold rounded-xl text-center border border-slate-200">🍽️ Mesa entregada al mesero</div>`;
+                    footerHtml = `<div class="w-full py-3 px-4 bg-slate-100 text-slate-700 text-xs font-bold rounded-xl text-center border border-slate-200">🍽️ Mesa entregada por el mesero</div>`;
                 } else {
                     const faltantes = group.pendientes + group.preparando;
-                    footerHtml = `
-                        <button onclick="openConfirmarEntrega(${group.mesa_id})"
-                            ${group.puedeEntregar ? '' : 'disabled'}
-                            class="btn-action w-full py-3.5 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-md ${group.puedeEntregar ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer' : 'bg-slate-200 text-slate-500 cursor-not-allowed opacity-75 shadow-none'}">
-                            <span>🍽️ Entregar mesa</span>
-                        </button>
-                        ${!group.puedeEntregar ? `<p class="text-[11px] text-slate-500 font-medium text-center mt-2">Faltan ${faltantes} platillo${faltantes === 1 ? '' : 's'} por terminar antes de entregar</p>` : ''}
-                    `;
+                    const sinNotificar = group.detalles.filter(d => d.estado === 'listo' && !d.notificado_listo_at).length;
+
+                    if (group.puedeEntregar && sinNotificar === 0) {
+                        footerHtml = `<div class="w-full py-3 px-4 bg-emerald-50 text-emerald-800 text-xs font-bold rounded-xl text-center border border-emerald-200">✅ Mesero notificado · Esperando confirmación de entrega</div>`;
+                    } else {
+                        footerHtml = `
+                            <button onclick="openConfirmarEntrega(${group.mesa_id})"
+                                ${group.puedeEntregar ? '' : 'disabled'}
+                                class="btn-action w-full py-3.5 px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-md ${group.puedeEntregar ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer' : 'bg-slate-200 text-slate-500 cursor-not-allowed opacity-75 shadow-none'}">
+                                <span>🔔 Notificar al mesero</span>
+                            </button>
+                            ${!group.puedeEntregar ? `<p class="text-[11px] text-slate-500 font-medium text-center mt-2">Faltan ${faltantes} platillo${faltantes === 1 ? '' : 's'} por terminar antes de notificar toda la mesa</p>` : ''}
+                        `;
+                    }
                 }
 
                 return `
@@ -1559,6 +1608,25 @@
             } catch (err) {}
         }
 
+        async function confirmarEntregaMesero(ordenId) {
+            try {
+                const res = await fetch(`/api/ordenes/${ordenId}/estado`, {
+                    method: 'PATCH',
+                    headers: apiHeaders(),
+                    body: JSON.stringify({ estado: 'entregado' })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    showNotification(data.mensaje || 'No se pudo confirmar la entrega', 'error');
+                    return;
+                }
+                showNotification('Entrega confirmada al comensal', 'success');
+                await fetchMeseroData(true);
+            } catch (err) {
+                showNotification('Error de conexión con el servidor', 'error');
+            }
+        }
+
         function renderMeseroPanel() {
             const badge = document.getElementById('mesero-unread-badge');
             if (badge) {
@@ -1616,6 +1684,11 @@
                                     </li>
                                 `).join('')}
                             </ul>
+                            ${o.estado === 'listo' ? `
+                                <button onclick="confirmarEntregaMesero(${o.id})" class="btn-action w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm">
+                                    ✓ Confirmar entrega al comensal
+                                </button>
+                            ` : ''}
                         </div>
                     `).join('');
                 }

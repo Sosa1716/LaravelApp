@@ -8,6 +8,7 @@ use App\Models\Orden;
 use App\Models\OrdenDetalle;
 use App\Models\Platillo;
 use App\Notifications\MesaListaParaEntregarNotification;
+use App\Notifications\PlatilloListoNotification;
 use App\Services\FcmService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -139,7 +140,14 @@ class OrdenController extends Controller
                 'estado' => $datos['estado'],
             ]);
 
-            if (in_array($datos['estado'], ['pendiente', 'preparando', 'listo', 'entregado'], true)) {
+            if (in_array($datos['estado'], ['pendiente', 'preparando'], true)) {
+                $orden->detalles()
+                    ->where('estado', '!=', 'entregado')
+                    ->update([
+                        'estado' => $datos['estado'],
+                        'notificado_listo_at' => null,
+                    ]);
+            } elseif (in_array($datos['estado'], ['listo', 'entregado'], true)) {
                 $orden->detalles()
                     ->where('estado', '!=', 'entregado')
                     ->update(['estado' => $datos['estado']]);
@@ -170,30 +178,220 @@ class OrdenController extends Controller
             ], 422);
         }
 
-        $cambioAListo = false;
+        DB::transaction(function () use ($ordenDetalle, $orden, $datos) {
+            $updateData = ['estado' => $datos['estado']];
+            if ($datos['estado'] !== 'listo') {
+                $updateData['notificado_listo_at'] = null;
+            }
 
-        DB::transaction(function () use ($ordenDetalle, $orden, $datos, &$cambioAListo) {
-            $ordenDetalle->update([
-                'estado' => $datos['estado'],
-            ]);
+            $ordenDetalle->update($updateData);
 
             $estadosDetalles = $orden->detalles()->pluck('estado');
             $nuevoEstadoOrden = $this->calcularEstadoOrdenDesdeDetalles($estadosDetalles);
 
             if ($orden->estado !== $nuevoEstadoOrden) {
-                $cambioAListo = $nuevoEstadoOrden === 'listo';
                 $orden->update(['estado' => $nuevoEstadoOrden]);
             }
         });
-
-        if ($cambioAListo) {
-            $this->fcmService->notificarOrdenLista($orden->fresh());
-        }
 
         return response()->json([
             'mensaje' => 'Estado del platillo actualizado correctamente',
             'detalle' => $ordenDetalle->fresh('platillo'),
             'orden' => $orden->fresh(['mesa', 'user', 'detalles.platillo']),
+        ]);
+    }
+
+    public function notificarDetalleListo(Request $request, OrdenDetalle $ordenDetalle)
+    {
+        $tx = DB::transaction(function () use ($request, $ordenDetalle) {
+            $detalle = OrdenDetalle::with(['orden.mesa', 'orden.user', 'platillo'])
+                ->lockForUpdate()
+                ->find($ordenDetalle->id);
+
+            $orden = $detalle?->orden;
+
+            if (! $detalle || ! $orden || in_array($orden->estado, ['entregado', 'cerrada', 'cancelada'], true)) {
+                return [
+                    'status' => 422,
+                    'body' => [
+                        'mensaje' => 'No se puede notificar un platillo de una orden ya entregada, cerrada o cancelada.',
+                        'notificacion_enviada' => false,
+                    ],
+                ];
+            }
+
+            if ($detalle->estado !== 'listo') {
+                return [
+                    'status' => 422,
+                    'body' => [
+                        'mensaje' => 'El platillo debe estar marcado como listo antes de notificar al mesero.',
+                        'notificacion_enviada' => false,
+                    ],
+                ];
+            }
+
+            if ($detalle->notificado_listo_at !== null) {
+                return [
+                    'status' => 200,
+                    'body' => [
+                        'mensaje' => 'El mesero ya fue notificado por este platillo.',
+                        'notificacion_enviada' => false,
+                        'ya_notificado' => true,
+                        'detalle' => $detalle,
+                    ],
+                ];
+            }
+
+            $mesa = $orden->mesa;
+            $mesero = $orden->user;
+            $notificacionKey = 'detalle_'.$detalle->id.'_orden_'.$orden->id;
+
+            if ($mesero && $mesa) {
+                $yaNotificado = $mesero->unreadNotifications()
+                    ->where('type', PlatilloListoNotification::class)
+                    ->get()
+                    ->contains(fn ($n) => ($n->data['notificacion_key'] ?? null) === $notificacionKey);
+
+                if (! $yaNotificado) {
+                    $mesero->notify(new PlatilloListoNotification(
+                        $mesa,
+                        $orden,
+                        $detalle,
+                        $notificacionKey,
+                        $request->user()?->name,
+                    ));
+                }
+            }
+
+            $detalle->update(['notificado_listo_at' => now()]);
+
+            return [
+                'status' => 200,
+                'detalle' => $detalle->fresh(['orden.mesa', 'orden.user', 'platillo']),
+            ];
+        });
+
+        if (isset($tx['body'])) {
+            return response()->json($tx['body'], $tx['status']);
+        }
+
+        $detalleActualizado = $tx['detalle'];
+        $fcm = $this->fcmService->notificarPlatilloListo($detalleActualizado);
+
+        return response()->json([
+            'mensaje' => "Se notificó al mesero que {$detalleActualizado->platillo?->nombre} (Mesa {$detalleActualizado->orden?->mesa?->numero}, Orden #{$detalleActualizado->orden_id}) está listo.",
+            'notificacion_enviada' => true,
+            'ya_notificado' => false,
+            'fcm_enviados' => $fcm['enviados'],
+            'fcm_errores' => $fcm['errores'],
+            'fcm_sin_tokens' => $fcm['sin_tokens'],
+            'fcm_sin_credenciales' => $fcm['sin_credenciales'],
+            'detalle' => $detalleActualizado,
+        ]);
+    }
+
+    public function notificarMesaLista(Request $request, Mesa $mesa)
+    {
+        $tx = DB::transaction(function () use ($request, $mesa) {
+            $ordenesActivas = Orden::where('mesa_id', $mesa->id)
+                ->whereIn('estado', ['pendiente', 'preparando', 'listo'])
+                ->with(['detalles.platillo', 'user'])
+                ->lockForUpdate()
+                ->get();
+
+            if ($ordenesActivas->isEmpty()) {
+                return [
+                    'status' => 422,
+                    'body' => [
+                        'mensaje' => 'La mesa no tiene órdenes activas pendientes de notificar.',
+                        'notificacion_enviada' => false,
+                    ],
+                ];
+            }
+
+            $detalles = $ordenesActivas->flatMap(fn ($orden) => $orden->detalles);
+            $noListos = $detalles->filter(fn ($detalle) => $detalle->estado !== 'listo')->count();
+
+            if ($noListos > 0) {
+                return [
+                    'status' => 422,
+                    'body' => [
+                        'mensaje' => 'No se puede notificar la mesa completa mientras haya platillos pendientes o en preparación.',
+                        'pendientes_o_preparando' => $noListos,
+                        'notificacion_enviada' => false,
+                    ],
+                ];
+            }
+
+            $detallesSinNotificar = $detalles->filter(fn ($d) => $d->notificado_listo_at === null);
+            if ($detallesSinNotificar->isEmpty()) {
+                return [
+                    'status' => 200,
+                    'body' => [
+                        'mensaje' => 'El mesero ya fue notificado para todos los platillos de esta mesa.',
+                        'notificacion_enviada' => false,
+                        'ya_notificado' => true,
+                        'fcm_enviados' => 0,
+                    ],
+                ];
+            }
+
+            $ordenIds = $ordenesActivas->pluck('id')->sort()->values()->all();
+            $entregaKey = 'mesa_'.$mesa->id.'_ordenes_'.implode('_', $ordenIds);
+            $entregadoPor = $request->user()?->name;
+
+            $meseros = $ordenesActivas
+                ->pluck('user')
+                ->filter()
+                ->unique('id');
+
+            $notificados = 0;
+
+            foreach ($meseros as $mesero) {
+                $yaNotificado = $mesero->unreadNotifications()
+                    ->where('type', MesaListaParaEntregarNotification::class)
+                    ->get()
+                    ->contains(fn ($n) => ($n->data['entrega_key'] ?? null) === $entregaKey);
+
+                if (! $yaNotificado) {
+                    $mesero->notify(new MesaListaParaEntregarNotification(
+                        $mesa,
+                        $ordenIds,
+                        $entregaKey,
+                        $entregadoPor,
+                    ));
+                    $notificados++;
+                }
+            }
+
+            OrdenDetalle::whereIn('id', $detallesSinNotificar->pluck('id')->all())
+                ->update(['notificado_listo_at' => now()]);
+
+            return [
+                'status' => 200,
+                'ordenes' => $ordenesActivas,
+                'notificados' => $notificados,
+                'orden_ids' => $ordenIds,
+            ];
+        });
+
+        if (isset($tx['body'])) {
+            return response()->json($tx['body'], $tx['status']);
+        }
+
+        $fcmEnviados = 0;
+        foreach ($tx['ordenes'] as $orden) {
+            $fcmEnviados += $this->fcmService->notificarOrdenLista($orden);
+        }
+
+        return response()->json([
+            'mensaje' => "Se notificó al mesero que los platillos de la Mesa {$mesa->numero} están listos.",
+            'mesa' => $mesa->fresh(),
+            'ordenes_notificadas' => $tx['orden_ids'],
+            'notificacion_enviada' => $tx['notificados'] > 0 || $fcmEnviados > 0,
+            'ya_notificado' => false,
+            'notificados' => $tx['notificados'],
+            'fcm_enviados' => $fcmEnviados,
         ]);
     }
 

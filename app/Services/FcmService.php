@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Models\DispositivoToken;
 use App\Models\Orden;
+use App\Models\OrdenDetalle;
 use Google\Client as GoogleClient;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -15,40 +17,87 @@ class FcmService
     public function notificarOrdenLista(Orden $orden): int
     {
         $orden->loadMissing(['mesa', 'user']);
+        $mesaNumero = (string) ($orden->mesa?->numero ?? 'S/N');
 
+        $resultado = $this->enviarNotificacionATokens(
+            $this->obtenerTokensDestinatarios($orden),
+            'Pedido listo en cocina',
+            "Mesa {$mesaNumero} lista para entregar.",
+            [
+                'orden_id' => (string) $orden->id,
+                'mesa_id' => (string) $orden->mesa_id,
+                'mesa_numero' => $mesaNumero,
+                'route' => '/tabs/tab3',
+            ],
+            ['orden_id' => $orden->id]
+        );
+
+        return $resultado['enviados'];
+    }
+
+    /**
+     * Envía aviso FCM cuando un platillo específico está listo para entregarse.
+     *
+     * @return array{enviados: int, errores: int, sin_tokens: bool, sin_credenciales: bool}
+     */
+    public function notificarPlatilloListo(OrdenDetalle $detalle): array
+    {
+        $detalle->loadMissing(['orden.mesa', 'orden.user', 'platillo']);
+        $orden = $detalle->orden;
+        $mesaNumero = (string) ($orden?->mesa?->numero ?? 'S/N');
+        $platilloNombre = (string) ($detalle->platillo?->nombre ?? 'Platillo');
+
+        return $this->enviarNotificacionATokens(
+            $this->obtenerTokensDestinatarios($orden),
+            'Platillo listo en cocina',
+            "Mesa {$mesaNumero} · Orden #{$orden->id}: {$platilloNombre} está listo.",
+            [
+                'orden_id' => (string) $orden->id,
+                'mesa_id' => (string) $orden->mesa_id,
+                'mesa_numero' => $mesaNumero,
+                'platillo_id' => (string) $detalle->platillo_id,
+                'platillo_nombre' => $platilloNombre,
+                'route' => '/tabs/tab3',
+            ],
+            ['orden_id' => $orden->id, 'orden_detalle_id' => $detalle->id]
+        );
+    }
+
+    /**
+     * @param  Collection<int, DispositivoToken>  $tokens
+     * @param  array<string, string>  $data
+     * @param  array<string, mixed>  $logContext
+     * @return array{enviados: int, errores: int, sin_tokens: bool, sin_credenciales: bool}
+     */
+    private function enviarNotificacionATokens($tokens, string $title, string $body, array $data, array $logContext): array
+    {
         $projectId = (string) config('services.firebase.project_id');
         if ($projectId === '') {
-            return 0;
+            return ['enviados' => 0, 'errores' => 0, 'sin_tokens' => false, 'sin_credenciales' => true];
         }
 
-        $tokens = $this->obtenerTokensDestinatarios($orden);
         if ($tokens->isEmpty()) {
-            return 0;
+            return ['enviados' => 0, 'errores' => 0, 'sin_tokens' => true, 'sin_credenciales' => false];
         }
 
         $accessToken = $this->obtenerAccessToken();
         if (! $accessToken) {
-            return 0;
+            return ['enviados' => 0, 'errores' => 0, 'sin_tokens' => false, 'sin_credenciales' => true];
         }
 
-        $mesaNumero = (string) ($orden->mesa?->numero ?? 'S/N');
         $endpoint = "https://fcm.googleapis.com/v1/projects/{$projectId}/messages:send";
         $enviados = 0;
+        $errores = 0;
 
         foreach ($tokens as $dispositivo) {
             $payload = [
                 'message' => [
                     'token' => $dispositivo->token,
                     'notification' => [
-                        'title' => 'Pedido listo en cocina',
-                        'body' => "Mesa {$mesaNumero} lista para entregar.",
+                        'title' => $title,
+                        'body' => $body,
                     ],
-                    'data' => [
-                        'orden_id' => (string) $orden->id,
-                        'mesa_id' => (string) $orden->mesa_id,
-                        'mesa_numero' => $mesaNumero,
-                        'route' => '/tabs/tab3',
-                    ],
+                    'data' => $data,
                     'android' => [
                         'priority' => 'high',
                         'notification' => [
@@ -76,28 +125,34 @@ class FcmService
                     'token_id' => $dispositivo->id,
                     'status' => $response->status(),
                 ]);
+                $errores++;
 
                 continue;
             }
 
-            Log::warning('Error al enviar notificación FCM HTTP v1.', [
+            $errores++;
+            Log::warning('Error al enviar notificación FCM HTTP v1.', array_merge($logContext, [
                 'status' => $response->status(),
                 'body' => $response->body(),
-                'orden_id' => $orden->id,
-            ]);
+            ]));
         }
 
-        return $enviados;
+        return [
+            'enviados' => $enviados,
+            'errores' => $errores,
+            'sin_tokens' => false,
+            'sin_credenciales' => false,
+        ];
     }
 
     /**
      * Obtiene los tokens del mesero asignado y de meseros activos sin duplicados.
      */
-    protected function obtenerTokensDestinatarios(Orden $orden)
+    protected function obtenerTokensDestinatarios(?Orden $orden)
     {
         $query = DispositivoToken::query();
 
-        if ($orden->user_id) {
+        if ($orden && $orden->user_id) {
             $tokensAsignado = (clone $query)
                 ->where('user_id', $orden->user_id)
                 ->get();

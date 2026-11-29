@@ -15,7 +15,15 @@ class OrdenDetalle extends Model
         'precio',
         'notas',
         'estado',
+        'notificado_listo_at',
     ];
+
+    protected function casts(): array
+    {
+        return [
+            'notificado_listo_at' => 'datetime',
+        ];
+    }
 
     public function orden()
     {

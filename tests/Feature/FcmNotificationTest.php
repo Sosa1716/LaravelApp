@@ -190,6 +190,12 @@ class FcmNotificationTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('orden.estado', 'listo');
 
+        $this->actingAs($cocina, 'sanctum')
+            ->postJson("/api/orden-detalles/{$detalle->id}/notificar")
+            ->assertStatus(200)
+            ->assertJsonPath('notificacion_enviada', true)
+            ->assertJsonPath('fcm_errores', 2);
+
         $this->assertDatabaseMissing('dispositivo_tokens', ['token' => 'token-unregistered']);
         $this->assertDatabaseMissing('dispositivo_tokens', ['token' => 'token-invalid-arg']);
     }

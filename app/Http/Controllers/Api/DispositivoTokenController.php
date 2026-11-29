@@ -15,11 +15,14 @@ class DispositivoTokenController extends Controller
             'plataforma' => 'nullable|string|max:20',
         ]);
 
+        $token = trim($datos['token']);
+        $plataforma = trim((string) ($datos['plataforma'] ?? 'android')) ?: 'android';
+
         $dispositivo = DispositivoToken::updateOrCreate(
-            ['token' => $datos['token']],
+            ['token' => $token],
             [
                 'user_id' => $request->user()->id,
-                'plataforma' => $datos['plataforma'] ?? 'android',
+                'plataforma' => $plataforma,
                 'last_used_at' => now(),
             ]
         );
@@ -36,7 +39,7 @@ class DispositivoTokenController extends Controller
             'token' => 'required|string|max:512',
         ]);
 
-        $eliminados = DispositivoToken::where('token', $datos['token'])
+        $eliminados = DispositivoToken::where('token', trim($datos['token']))
             ->where('user_id', $request->user()->id)
             ->delete();
 
