@@ -8,11 +8,14 @@ use App\Models\Orden;
 use App\Models\OrdenDetalle;
 use App\Models\Platillo;
 use App\Notifications\MesaListaParaEntregarNotification;
+use App\Services\FcmService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class OrdenController extends Controller
 {
+    public function __construct(private readonly FcmService $fcmService) {}
+
     public function index()
     {
         $ordenes = Orden::with([
@@ -129,6 +132,8 @@ class OrdenController extends Controller
             }
         }
 
+        $estadoAnterior = $orden->estado;
+
         DB::transaction(function () use ($orden, $datos) {
             $orden->update([
                 'estado' => $datos['estado'],
@@ -140,6 +145,10 @@ class OrdenController extends Controller
                     ->update(['estado' => $datos['estado']]);
             }
         });
+
+        if ($datos['estado'] === 'listo' && $estadoAnterior !== 'listo') {
+            $this->fcmService->notificarOrdenLista($orden->fresh());
+        }
 
         return response()->json([
             'mensaje' => 'Estado actualizado correctamente',
@@ -161,7 +170,9 @@ class OrdenController extends Controller
             ], 422);
         }
 
-        DB::transaction(function () use ($ordenDetalle, $orden, $datos) {
+        $cambioAListo = false;
+
+        DB::transaction(function () use ($ordenDetalle, $orden, $datos, &$cambioAListo) {
             $ordenDetalle->update([
                 'estado' => $datos['estado'],
             ]);
@@ -170,9 +181,14 @@ class OrdenController extends Controller
             $nuevoEstadoOrden = $this->calcularEstadoOrdenDesdeDetalles($estadosDetalles);
 
             if ($orden->estado !== $nuevoEstadoOrden) {
+                $cambioAListo = $nuevoEstadoOrden === 'listo';
                 $orden->update(['estado' => $nuevoEstadoOrden]);
             }
         });
+
+        if ($cambioAListo) {
+            $this->fcmService->notificarOrdenLista($orden->fresh());
+        }
 
         return response()->json([
             'mensaje' => 'Estado del platillo actualizado correctamente',

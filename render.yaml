@@ -71,6 +71,10 @@ services:
         value: stderr
       - key: LOG_LEVEL
         value: error
+      - key: FIREBASE_PROJECT_ID
+        value: tvstream-46fda
+      - key: FIREBASE_CREDENTIALS_JSON
+        sync: false
 
   # ---------------------------------------------------------------------------
   # Staging
@@ -115,6 +119,10 @@ services:
         value: stderr
       - key: LOG_LEVEL
         value: debug
+      - key: FIREBASE_PROJECT_ID
+        value: tvstream-46fda
+      - key: FIREBASE_CREDENTIALS_JSON
+        sync: false
 
 databases:
   - name: el-pinguin-db

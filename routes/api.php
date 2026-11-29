@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CategoriaController;
+use App\Http\Controllers\Api\DispositivoTokenController;
 use App\Http\Controllers\Api\MesaController;
 use App\Http\Controllers\Api\NotificacionController;
 use App\Http\Controllers\Api\OrdenController;
@@ -77,10 +78,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/mesas/{mesa}/entregar', [OrdenController::class, 'entregarMesa'])
         ->middleware('role:Administrador,Cocina');
 
-    // NOTIFICACIONES
+    // NOTIFICACIONES Y DISPOSITIVOS FCM
     Route::get('/notificaciones', [NotificacionController::class, 'index']);
     Route::patch('/notificaciones/{id}/leer', [NotificacionController::class, 'marcarLeida']);
     Route::post('/notificaciones/leer-todas', [NotificacionController::class, 'marcarTodasLeidas']);
+    Route::post('/dispositivos/token', [DispositivoTokenController::class, 'store']);
+    Route::delete('/dispositivos/token', [DispositivoTokenController::class, 'destroy']);
 
     // PAGOS
     Route::get('/pagos', [PagoController::class, 'index'])

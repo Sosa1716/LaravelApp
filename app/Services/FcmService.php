@@ -1,0 +1,171 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\DispositivoToken;
+use App\Models\Orden;
+use Google\Client as GoogleClient;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+
+class FcmService
+{
+    private const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
+
+    public function notificarOrdenLista(Orden $orden): int
+    {
+        $orden->loadMissing(['mesa', 'user']);
+
+        $projectId = (string) config('services.firebase.project_id');
+        if ($projectId === '') {
+            return 0;
+        }
+
+        $tokens = $this->obtenerTokensDestinatarios($orden);
+        if ($tokens->isEmpty()) {
+            return 0;
+        }
+
+        $accessToken = $this->obtenerAccessToken();
+        if (! $accessToken) {
+            return 0;
+        }
+
+        $mesaNumero = (string) ($orden->mesa?->numero ?? 'S/N');
+        $endpoint = "https://fcm.googleapis.com/v1/projects/{$projectId}/messages:send";
+        $enviados = 0;
+
+        foreach ($tokens as $dispositivo) {
+            $payload = [
+                'message' => [
+                    'token' => $dispositivo->token,
+                    'notification' => [
+                        'title' => 'Pedido listo en cocina',
+                        'body' => "Mesa {$mesaNumero} lista para entregar.",
+                    ],
+                    'data' => [
+                        'orden_id' => (string) $orden->id,
+                        'mesa_id' => (string) $orden->mesa_id,
+                        'mesa_numero' => $mesaNumero,
+                        'route' => '/tabs/tab3',
+                    ],
+                    'android' => [
+                        'priority' => 'high',
+                        'notification' => [
+                            'channel_id' => 'cocina-pedidos',
+                            'visibility' => 'PRIVATE',
+                        ],
+                    ],
+                ],
+            ];
+
+            $response = Http::withToken($accessToken)
+                ->acceptJson()
+                ->post($endpoint, $payload);
+
+            if ($response->successful()) {
+                $dispositivo->update(['last_used_at' => now()]);
+                $enviados++;
+
+                continue;
+            }
+
+            if ($this->esTokenInvalido($response->status(), $response->json() ?? [], $response->body())) {
+                DispositivoToken::where('token', $dispositivo->token)->delete();
+                Log::info('FCM token inválido eliminado automáticamente.', [
+                    'token_id' => $dispositivo->id,
+                    'status' => $response->status(),
+                ]);
+
+                continue;
+            }
+
+            Log::warning('Error al enviar notificación FCM HTTP v1.', [
+                'status' => $response->status(),
+                'body' => $response->body(),
+                'orden_id' => $orden->id,
+            ]);
+        }
+
+        return $enviados;
+    }
+
+    /**
+     * Obtiene los tokens del mesero asignado y de meseros activos sin duplicados.
+     */
+    protected function obtenerTokensDestinatarios(Orden $orden)
+    {
+        $query = DispositivoToken::query();
+
+        if ($orden->user_id) {
+            $tokensAsignado = (clone $query)
+                ->where('user_id', $orden->user_id)
+                ->get();
+
+            if ($tokensAsignado->isNotEmpty()) {
+                return $tokensAsignado->unique('token')->values();
+            }
+        }
+
+        return $query->whereHas('user.role', function ($q) {
+            $q->where('nombre', 'Mesero');
+        })
+            ->get()
+            ->unique('token')
+            ->values();
+    }
+
+    protected function obtenerAccessToken(): ?string
+    {
+        $credentialsRaw = (string) config('services.firebase.credentials_json');
+        if (trim($credentialsRaw) === '') {
+            return null;
+        }
+
+        $credentials = is_file($credentialsRaw)
+            ? json_decode((string) file_get_contents($credentialsRaw), true)
+            : json_decode($credentialsRaw, true);
+
+        if (! is_array($credentials)) {
+            Log::warning('FIREBASE_CREDENTIALS_JSON no contiene un JSON válido.');
+
+            return null;
+        }
+
+        try {
+            $client = new GoogleClient;
+            $client->setAuthConfig($credentials);
+            $client->addScope(self::FCM_SCOPE);
+
+            $tokenData = $client->fetchAccessTokenWithAssertion();
+
+            return $tokenData['access_token'] ?? null;
+        } catch (\Throwable $e) {
+            Log::error('No se pudo obtener el token OAuth2 de Firebase.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    private function esTokenInvalido(int $status, array $json, string $rawBody): bool
+    {
+        if (! in_array($status, [400, 404], true)) {
+            return false;
+        }
+
+        $errorStatus = (string) ($json['error']['status'] ?? '');
+        if (in_array($errorStatus, ['UNREGISTERED', 'INVALID_ARGUMENT', 'NOT_FOUND'], true)) {
+            return true;
+        }
+
+        foreach ($json['error']['details'] ?? [] as $detail) {
+            if (in_array($detail['errorCode'] ?? '', ['UNREGISTERED', 'INVALID_ARGUMENT'], true)) {
+                return true;
+            }
+        }
+
+        return str_contains($rawBody, 'UNREGISTERED') || str_contains($rawBody, 'INVALID_ARGUMENT');
+    }
+}

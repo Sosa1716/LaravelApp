@@ -58,4 +58,9 @@ class User extends Authenticatable
     {
         return $this->hasMany(Orden::class);
     }
+
+    public function dispositivoTokens()
+    {
+        return $this->hasMany(DispositivoToken::class);
+    }
 }
