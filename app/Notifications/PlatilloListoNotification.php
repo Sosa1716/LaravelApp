@@ -51,4 +51,3 @@ class PlatilloListoNotification extends Notification
         ];
     }
 }
-

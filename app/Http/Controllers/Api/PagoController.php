@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Mesa;
 use App\Models\Orden;
 use App\Models\Pago;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -36,9 +37,11 @@ class PagoController extends Controller
         }
         $mesaId = $request->input('mesa_id');
 
+        $user = $request->user();
+
         // Cobro por mesa completa
         if (empty($ordenId) && ! empty($mesaId)) {
-            return $this->cobrarPorMesa($mesaId, $metodo);
+            return $this->cobrarPorMesa($mesaId, $metodo, $user);
         }
 
         if (empty($ordenId) && empty($mesaId)) {
@@ -50,12 +53,19 @@ class PagoController extends Controller
         }
 
         // Cobro por comanda específica
-        return $this->cobrarPorOrden($ordenId, $metodo);
+        return $this->cobrarPorOrden($ordenId, $metodo, $user);
     }
 
-    private function cobrarPorOrden($ordenId, string $metodo)
+    private function esAdministrador(User $user): bool
     {
-        return DB::transaction(function () use ($ordenId, $metodo) {
+        $rol = strtolower((string) ($user->role?->nombre ?? $user->rol ?? ''));
+
+        return in_array($rol, ['admin', 'administrador'], true);
+    }
+
+    private function cobrarPorOrden($ordenId, string $metodo, User $user)
+    {
+        return DB::transaction(function () use ($ordenId, $metodo, $user) {
             $orden = Orden::lockForUpdate()->find($ordenId);
 
             if (! $orden) {
@@ -64,6 +74,13 @@ class PagoController extends Controller
                     'message' => 'La comanda solicitada no existe.',
                     'errors' => ['orden_id' => ['La comanda solicitada no existe.']],
                 ], 422);
+            }
+
+            if ((int) $orden->user_id !== (int) $user->id && ! $this->esAdministrador($user)) {
+                return response()->json([
+                    'mensaje' => 'Solo el mesero que tomó la orden puede cobrar esta mesa.',
+                    'message' => 'Solo el mesero que tomó la orden puede cobrar esta mesa.',
+                ], 403);
             }
 
             // IDEMPOTENCIA: Si la comanda ya tiene un pago registrado o ya está cerrada,
@@ -125,7 +142,7 @@ class PagoController extends Controller
         });
     }
 
-    private function cobrarPorMesa($mesaId, string $metodo)
+    private function cobrarPorMesa($mesaId, string $metodo, User $user)
     {
         $mesa = Mesa::find($mesaId);
 
@@ -141,6 +158,13 @@ class PagoController extends Controller
         $ordenesPorCobrar = Orden::where('mesa_id', $mesa->id)
             ->whereNotIn('estado', ['cerrada', 'cancelada'])
             ->get();
+
+        if (! $this->esAdministrador($user) && $ordenesPorCobrar->contains(fn ($o) => (int) $o->user_id !== (int) $user->id)) {
+            return response()->json([
+                'mensaje' => 'Solo el mesero que tomó la orden puede cobrar esta mesa.',
+                'message' => 'Solo el mesero que tomó la orden puede cobrar esta mesa.',
+            ], 403);
+        }
 
         if ($ordenesPorCobrar->isEmpty()) {
             $mesa->update(['estado' => 'disponible']);

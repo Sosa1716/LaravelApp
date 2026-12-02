@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sistema Restaurante - Cocina & Administración</title>
+    @if (app()->isLocal())
+        @vite(['resources/js/app.js'])
+    @endif
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
         tailwind.config = {
@@ -195,6 +198,11 @@
                         <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
                         API Web
                     </span>
+
+                    <button id="btn-cocina-sound" onclick="toggleCocinaSound()" title="Probar / Activar sonido de notificaciones"
+                        class="btn-action px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-xl border border-white/15 flex items-center gap-1.5 backdrop-blur-sm">
+                        <span id="cocina-sound-icon">🔊</span> <span id="cocina-sound-label">Sonido</span>
+                    </button>
 
                     <button onclick="fetchOrdenes()" title="Actualizar órdenes"
                         class="btn-action px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-xl border border-white/15 flex items-center gap-1.5 backdrop-blur-sm">
@@ -899,6 +907,31 @@
         let meseroNotificaciones = [];
         let meseroOrdenes = [];
         let allAdminOrders = [];
+
+        const isLocalEnv = @json(app()->isLocal());
+
+        function identifyLogRocketUser(user) {
+            if (!isLocalEnv) return;
+            try {
+                if (window.LogRocket && user && user.id) {
+                    window.LogRocket.identify(String(user.id), {
+                        name: user.nombre || user.name || 'Usuario',
+                        email: user.email || '',
+                        role: user.rol || '',
+                    });
+                }
+            } catch (e) {}
+        }
+
+        function logRocketEvent(evento, datos = {}) {
+            if (!isLocalEnv) return;
+            try {
+                if (window.LogRocket) {
+                    window.LogRocket.track(evento, datos);
+                }
+                console.debug('[LogRocket Local]', evento, datos);
+            } catch (e) {}
+        }
         let allPlatillos = [];
         let allCategorias = [];
         let allMesas = [];
@@ -906,10 +939,16 @@
         let allUsuarios = [];
         let allRoles = [];
         let pollingInterval = null;
-        let lastOrdersCount = 0;
+        let hasLoadedOrdersOnce = false;
+        let knownOrderIds = new Set();
+        let sharedAudioCtx = null;
+        let soundEnabled = true;
 
         // INICIALIZACIÓN
         document.addEventListener('DOMContentLoaded', () => {
+            ['click', 'touchstart', 'keydown'].forEach(evt => {
+                document.addEventListener(evt, unlockAudioContext, { passive: true });
+            });
             checkAuth();
         });
 
@@ -926,6 +965,7 @@
             try {
                 const user = JSON.parse(userStr);
                 const role = user.rol;
+                identifyLogRocketUser(user);
 
                 // Si es admin, mostramos el botón de retorno a admin cuando esté en cocina
                 const btnReturn = document.getElementById('btn-return-admin');
@@ -1030,6 +1070,8 @@
                 } catch (e) {}
             }
             localStorage.clear();
+            hasLoadedOrdersOnce = false;
+            knownOrderIds = new Set();
             showView('login');
         }
 
@@ -1044,21 +1086,64 @@
         }
 
         // SONIDO Y NOTIFICACIÓN AL LLEGAR COMANDAS MÓVILES
-        function playChime() {
+        function getAudioContext() {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+                sharedAudioCtx = new AudioCtx();
+            }
+            return sharedAudioCtx;
+        }
+
+        function unlockAudioContext() {
             try {
-                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const ctx = getAudioContext();
+                if (ctx && ctx.state === 'suspended') {
+                    ctx.resume().catch(() => {});
+                }
+            } catch (e) {}
+        }
+
+        function toggleCocinaSound() {
+            soundEnabled = !soundEnabled;
+            const icon = document.getElementById('cocina-sound-icon');
+            const label = document.getElementById('cocina-sound-label');
+            if (icon) icon.innerText = soundEnabled ? '🔊' : '🔇';
+            if (label) label.innerText = soundEnabled ? 'Sonido' : 'Silencio';
+
+            if (soundEnabled) {
+                unlockAudioContext();
+                playChime(true);
+                showNotification('Sonido de notificaciones activado', 'success');
+            } else {
+                showNotification('Sonido silenciado', 'info');
+            }
+        }
+
+        async function playChime(force = false) {
+            if (!soundEnabled && !force) return;
+            try {
+                const ctx = getAudioContext();
+                if (!ctx) return;
+                if (ctx.state === 'suspended') {
+                    await ctx.resume();
+                }
+
+                const now = ctx.currentTime;
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.type = 'sine';
-                osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-                osc.frequency.setValueAtTime(880, ctx.currentTime + 0.12);
-                gain.gain.setValueAtTime(0.2, ctx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+                osc.frequency.setValueAtTime(587.33, now);
+                osc.frequency.setValueAtTime(880, now + 0.12);
+                gain.gain.setValueAtTime(0.22, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
                 osc.connect(gain);
                 gain.connect(ctx.destination);
-                osc.start();
-                osc.stop(ctx.currentTime + 0.45);
-            } catch(e) {}
+                osc.start(now);
+                osc.stop(now + 0.45);
+            } catch (e) {
+                console.warn('No se pudo reproducir el sonido de notificación:', e);
+            }
         }
 
         function showNotification(msg, type = 'info') {
@@ -1072,6 +1157,7 @@
             if (type === 'error') {
                 bg = 'bg-[#C24840] border-red-700 text-white shadow-red-900/40';
                 icon = '⚠️';
+                logRocketEvent('ui_error_notification', { mensaje: msg });
             } else if (type === 'success') {
                 bg = 'bg-emerald-800 border-emerald-600 text-white shadow-emerald-900/40';
                 icon = '✅';
@@ -1203,12 +1289,23 @@
                 const active = data.filter(o => ['pendiente', 'preparando', 'listo'].includes(o.estado));
                 const delivered = data.filter(o => o.estado === 'entregado');
 
-                // Si llegaron comandas nuevas desde la app móvil, emitir aviso sonoro y visual
-                if (isSilent && active.length > lastOrdersCount && lastOrdersCount > 0) {
-                    playChime();
-                    showNotification('¡Nueva comanda registrada desde la app móvil!');
+                // Detectar nuevas comandas enviadas por meseros (incluso si antes había 0)
+                if (hasLoadedOrdersOnce) {
+                    const nuevasOrdenes = active.filter(o => !knownOrderIds.has(o.id));
+                    if (nuevasOrdenes.length > 0) {
+                        playChime();
+                        const resumen = nuevasOrdenes
+                            .map(o => `Mesa ${o.mesa ? o.mesa.numero : 'S/N'} (#${o.id})`)
+                            .join(', ');
+                        showNotification(`¡Nueva orden recibida! ${resumen}`, 'warning');
+                        logRocketEvent('cocina_nueva_orden_recibida', {
+                            cantidad: nuevasOrdenes.length,
+                            orden_ids: nuevasOrdenes.map(o => o.id),
+                        });
+                    }
                 }
-                lastOrdersCount = active.length;
+                knownOrderIds = new Set(active.map(o => o.id));
+                hasLoadedOrdersOnce = true;
                 allOrders = active;
                 allMesaGroups = buildMesaGroups(active, false);
                 deliveredMesaGroups = buildMesaGroups(delivered, true);
@@ -1246,6 +1343,7 @@
                     listo: 'Platillo marcado como listo'
                 };
                 showNotification(etiquetas[nuevoEstado] || 'Estado actualizado', 'success');
+                logRocketEvent('cocina_platillo_estado', { detalle_id: detalleId, estado: nuevoEstado });
                 await fetchOrdenes();
             } catch (err) {
                 showNotification('Error de conexión con el servidor', 'error');
@@ -1271,6 +1369,7 @@
                     showNotification(`${data.mensaje} (Aviso interno guardado; error al enviar push FCM)`, 'warning');
                 } else {
                     showNotification(data.mensaje || 'Aviso enviado al mesero', 'success');
+                    logRocketEvent('cocina_notificar_platillo', { detalle_id: detalleId, fcm_enviados: data.fcm_enviados || 0 });
                 }
 
                 await fetchOrdenes();
@@ -1318,6 +1417,7 @@
                 }
                 closeConfirmarEntrega();
                 showNotification(data.mensaje || 'Mesero notificado correctamente', data.ya_notificado ? 'warning' : 'success');
+                logRocketEvent('cocina_notificar_mesa', { mesa_id: pendingDeliveryMesa?.mesa_id, ya_notificado: !!data.ya_notificado });
                 await fetchOrdenes();
             } catch (err) {
                 showNotification('Error de conexión con el servidor', 'error');
