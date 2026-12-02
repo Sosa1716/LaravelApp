@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Console\Commands\LimpiarOperacion;
 use App\Http\Controllers\Controller;
 use App\Models\Mesa;
 use App\Models\Orden;
@@ -503,5 +504,14 @@ class OrdenController extends Controller
         }
 
         return 'pendiente';
+    }
+
+    public function limpiarOperacion()
+    {
+        LimpiarOperacion::ejecutar();
+
+        return response()->json([
+            'mensaje' => 'Operación reiniciada: se eliminaron todas las órdenes, pagos y notificaciones, y todas las mesas quedaron disponibles.',
+        ]);
     }
 }

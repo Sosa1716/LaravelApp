@@ -120,4 +120,26 @@ class AdminTest extends TestCase
         $pagos = $this->actingAs($admin, 'sanctum')->getJson('/api/pagos');
         $pagos->assertStatus(200);
     }
+
+    public function test_admin_puede_limpiar_operacion_y_dejar_mesas_disponibles(): void
+    {
+        $admin = User::where('email', 'admin@restaurante.com')->first();
+        $mesero = User::where('email', 'mesero@restaurante.com')->first();
+
+        // Mesero no tiene permiso (403)
+        $this->actingAs($mesero, 'sanctum')
+            ->postJson('/api/admin/limpiar-operacion')
+            ->assertStatus(403);
+
+        // Administrador sí puede limpiar todo
+        $this->app['auth']->forgetGuards();
+        $this->actingAs($admin, 'sanctum')
+            ->postJson('/api/admin/limpiar-operacion')
+            ->assertStatus(200);
+
+        $this->assertDatabaseCount('ordenes', 0);
+        $this->assertDatabaseCount('orden_detalles', 0);
+        $this->assertDatabaseCount('pagos', 0);
+        $this->assertDatabaseMissing('mesas', ['estado' => 'ocupada']);
+    }
 }

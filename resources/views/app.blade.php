@@ -513,7 +513,7 @@
                         <h2 class="text-base font-bold text-slate-900">Historial de Órdenes</h2>
                         <p class="text-xs text-slate-500 mt-0.5">Registro histórico de comandas, mesas y montos</p>
                     </div>
-                    <div class="flex items-center gap-1 text-xs">
+                    <div class="flex items-center gap-2 text-xs">
                         <select id="filtro-historial-estado" onchange="renderAdminOrdenes()" class="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 outline-none font-medium">
                             <option value="todos">Todos los estados</option>
                             <option value="pendiente">Pendiente</option>
@@ -523,6 +523,9 @@
                             <option value="cerrada">Cerrada</option>
                             <option value="cancelada">Cancelada</option>
                         </select>
+                        <button onclick="limpiarOperacionAdmin()" class="btn-action px-3 py-1.5 bg-[#C24840] hover:bg-[#a83c35] text-white font-bold rounded-lg text-xs shadow-sm">
+                            🧹 Limpiar órdenes y mesas
+                        </button>
                     </div>
                 </div>
 
@@ -2215,6 +2218,22 @@
         }
 
         // HISTORIAL DE ÓRDENES
+        async function limpiarOperacionAdmin() {
+            if (!confirm('¿Seguro que deseas eliminar TODAS las órdenes, pagos y notificaciones, y dejar todas las mesas disponibles?')) return;
+            try {
+                const res = await fetch('/api/admin/limpiar-operacion', {
+                    method: 'POST',
+                    headers: apiHeaders()
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.mensaje || 'Error al limpiar operación');
+                showNotification(data.mensaje || 'Sistema limpio y listo', 'success');
+                await loadAdminData();
+            } catch (err) {
+                showNotification(err.message, 'error');
+            }
+        }
+
         function renderAdminOrdenes() {
             const tbody = document.getElementById('tabla-admin-ordenes');
             const filtro = document.getElementById('filtro-historial-estado')?.value || 'todos';

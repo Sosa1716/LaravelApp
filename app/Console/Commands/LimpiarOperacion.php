@@ -12,14 +12,8 @@ class LimpiarOperacion extends Command
 
     protected $description = 'Elimina órdenes, detalles, pagos, notificaciones y tokens FCM, dejando todas las mesas disponibles.';
 
-    public function handle(): int
+    public static function ejecutar(): void
     {
-        if (! $this->option('force') && ! $this->confirm('¿Seguro que deseas eliminar todas las órdenes, pagos y notificaciones, y dejar todas las mesas disponibles?')) {
-            $this->info('Operación cancelada.');
-
-            return self::SUCCESS;
-        }
-
         DB::transaction(function () {
             if (Schema::hasTable('pagos')) {
                 DB::table('pagos')->delete();
@@ -45,10 +39,20 @@ class LimpiarOperacion extends Command
                 DB::table('mesas')->update(['estado' => 'disponible']);
             }
         });
+    }
+
+    public function handle(): int
+    {
+        if (! $this->option('force') && ! $this->confirm('¿Seguro que deseas eliminar todas las órdenes, pagos y notificaciones, y dejar todas las mesas disponibles?')) {
+            $this->info('Operación cancelada.');
+
+            return self::SUCCESS;
+        }
+
+        self::ejecutar();
 
         $this->info('Sistema limpio: sin órdenes, pagos ni notificaciones, y todas las mesas en estado disponible.');
 
         return self::SUCCESS;
     }
 }
-

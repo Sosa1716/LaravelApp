@@ -57,6 +57,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/usuarios/{usuario}', [UserController::class, 'update']);
         Route::delete('/usuarios/{usuario}', [UserController::class, 'destroy']);
         Route::get('/roles', [UserController::class, 'roles']);
+        Route::post('/admin/limpiar-operacion', [OrdenController::class, 'limpiarOperacion']);
     });
 
     // ÓRDENES
